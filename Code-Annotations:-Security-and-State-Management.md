@@ -92,32 +92,33 @@ def update_password(item_id):
         db.session.rollback()
         return jsonify({"error": "Failed to update vault item"}), 500
 
-## Part B — Automated Token Injection HTTP Interceptor
-**Target File:** `frontend/src/services/api.js`
+Part B — Automated Token Injection HTTP Interceptor
+Target File: frontend/src/services/api.js
 
-### Functional Overview
-
-#### Purpose
+Functional Overview
+Purpose
 This module serves as the centralized HTTP communication layer between the frontend application and backend API.
 
-#### Responsibilities
-* Injects authorization tokens automatically
-* Normalizes API route construction
-* Handles global authentication failures
-* Serializes/deserializes request payloads
-* Centralizes network error handling
+Responsibilities
+Injects authorization tokens automatically
 
-#### Internal Workflow
-The wrapper extends the native browser `fetch()` API by dynamically attaching JWT authorization headers and intercepting authentication failures globally.
+Normalizes API route construction
 
-### Secure Architecture Core
+Handles global authentication failures
 
-* **Automatic Session Revocation:** If the backend responds with a `401 Unauthorized` status, the interceptor immediately clears local authentication state. This protects the application from expired token loops, revoked session reuse, tampered credential persistence, and invalid authentication state desynchronization.
-* **Centralized Request Normalization:** Base URL cleanup and route normalization reduce repetitive networking logic across frontend components.
+Serializes/deserializes request payloads
 
-### HTTP Interceptor Implementation
+Centralizes network error handling
 
-```javascript
+Internal Workflow
+The wrapper extends the native browser fetch() API by dynamically attaching JWT authorization headers and intercepting authentication failures globally.
+
+Secure Architecture Core
+Automatic Session Revocation: If the backend responds with a 401 Unauthorized status, the interceptor immediately clears local authentication state. This protects the application from expired token loops, revoked session reuse, tampered credential persistence, and invalid authentication state desynchronization.
+
+Centralized Request Normalization: Base URL cleanup and route normalization reduce repetitive networking logic across frontend components.
+
+HTTP Interceptor Implementation
 const API_BASE_URL = process.env.REACT_APP_API_BASE_URL || "";
 
 export async function apiFetch(path, options = {}) {
@@ -170,34 +171,33 @@ export async function apiFetch(path, options = {}) {
 
     return response.json().catch(() => ({}));
 }
+Part C — Global Session Synchronization Engine
+Target File: frontend/src/context/AuthContext.js
 
-```markdown
-## Part C — Global Session Synchronization Engine
-**Target File:** `frontend/src/context/AuthContext.js`
-
-### Functional Overview
-
-#### Purpose
+Functional Overview
+Purpose
 This module exposes global authentication state and session management utilities throughout the frontend application using React Context.
 
-#### Responsibilities
-* Stores authentication state
-* Coordinates login/logout flows
-* Hydrates session state from local storage
-* Synchronizes user session lifecycle
-* Provides global authentication hooks
+Responsibilities
+Stores authentication state
 
-#### Internal Workflow
+Coordinates login/logout flows
+
+Hydrates session state from local storage
+
+Synchronizes user session lifecycle
+
+Provides global authentication hooks
+
+Internal Workflow
 Authentication state is lazily initialized from local storage during client bootstrapping to minimize unnecessary disk access and re-renders.
 
-### Secure Architecture Core
+Secure Architecture Core
+Sensitive Data Separation: A critical security boundary is enforced: decrypted vault credentials and encryption keys must never be persisted to local storage. Only lightweight session metadata (such as user identity and authentication status) is stored client-side.
 
-* **Sensitive Data Separation:** A critical security boundary is enforced: decrypted vault credentials and encryption keys must never be persisted to local storage. Only lightweight session metadata (such as user identity and authentication status) is stored client-side.
-* **Session Lifecycle Management:** Logout operations aggressively clear React application state, persistent local storage, and browser session storage to minimize residual session exposure.
+Session Lifecycle Management: Logout operations aggressively clear React application state, persistent local storage, and browser session storage to minimize residual session exposure.
 
-### Authentication Context Implementation
-
-```javascript
+Authentication Context Implementation
 import { createContext, useContext, useState } from "react";
 import { apiFetch } from "../services/api";
 
@@ -254,7 +254,7 @@ export function AuthProvider({ children }) {
     };
 
     return (
-        <AuthContext.Provider isAuthenticated, login, logout, token, user value="{{" }}>
+        <AuthContext.Provider value={{ isAuthenticated, login, logout, token, user }}>
             {children}
         </AuthContext.Provider>
     );
@@ -263,22 +263,11 @@ export function AuthProvider({ children }) {
 export function useAuth() {
     return useContext(AuthContext);
 }
-
----
-
-### 3. Update Summary Table (Fixing the collapsed row values into a valid table)
-
-```markdown
-## Security Design Summary
-
+Security Design Summary
 The architecture follows a layered defense model to guarantee multi-tenant security limits:
-
-| Layer | Security Responsibility |
-| :--- | :--- |
-| **Backend Route Layer** | Identity verification and tenant isolation |
-| **Validation Layer** | Input type and boundary enforcement |
-| **ORM Query Layer** | Ownership-scoped database filtering |
-| **API Interceptor Layer** | Automated JWT injection and session revocation |
-| **Frontend Context Layer** | Session synchronization and cleanup |
-
-Together, these structural components establish strong tenant isolation, centralized token interception, defensive data boundary validation, and clear component session state tracking.
+Layer	Security Responsibility
+Backend Route Layer	Identity verification and tenant isolation
+Validation Layer	Input type and boundary enforcement
+ORM Query Layer	Ownership-scoped database filtering
+API Interceptor Layer	Automated JWT injection and session revocation
+Frontend Context Layer	Session synchronization and cleanup
