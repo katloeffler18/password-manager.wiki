@@ -15,7 +15,7 @@ The frontend manages authentication state and automatically signs outbound reque
 ## Part A — Backend Data Isolation & Input Validation
 **Target File:** `backend/routes/vault.py`
 
-### 📋 Functional Overview
+### Functional Overview
 
 #### Purpose
 This module handles CRUD operations for sensitive encrypted vault records stored in the application database.
@@ -30,12 +30,12 @@ This module handles CRUD operations for sensitive encrypted vault records stored
 #### Internal Workflow
 The route layer uses `flask_jwt_extended` to extract a verified JWT identity from authenticated requests. Incoming payloads are validated before any mutations are passed into SQLAlchemy ORM operations.
 
-### 🛡️ Secure Architecture Core
+### Secure Architecture Core
 
 * **IDOR Prevention:** This module prevents Insecure Direct Object Reference (IDOR) attacks by enforcing compound ownership queries: `(id=item_id, user_id=user_id)`. Rather than trusting user-supplied identifiers alone, every database lookup is scoped to the authenticated user. This structurally prevents User A from accessing records belonging to User B.
 * **Payload Boundary Enforcement:** Strict payload limits reduce the risk of database exhaustion attacks, oversized request abuse, resource amplification attempts, and malformed input persistence.
 
-### 💻 Defensive Validation & Ownership Enforcement
+### Defensive Validation & Ownership Enforcement
 
 ```python
 # Defensive Input Validation Hooks
