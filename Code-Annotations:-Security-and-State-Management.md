@@ -92,7 +92,7 @@ def update_password(item_id):
         db.session.rollback()
         return jsonify({"error": "Failed to update vault item"}), 500
 
-Part B — Automated Token Injection HTTP Interceptor
+## Part B — Automated Token Injection HTTP Interceptor
 Target File: frontend/src/services/api.js
 
 Functional Overview
