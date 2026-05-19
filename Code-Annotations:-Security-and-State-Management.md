@@ -1,115 +1,202 @@
-Architectural Analysis: Core Components
-The frontend manages login state and automatically authenticates requests, while the backend strictly verifies identity, tenant ownership, and input safety before allowing database access.
-AuthContext.js initializes local authentication memory. 
-Api.js automatically grabs the token, intercepts errors, and signs network traffic. 
-Vault.py intercepts the request, decodes the identity, verifies absolute multi-tenant ownership, and runs payload length boundary validation before touching the database.
-Part A: Backend Data Isolation and Input Validation Blueprint
-File: backend/routes/vault.py
+# Architectural Analysis: Core Components
 
+The frontend manages authentication state and automatically signs outbound requests, while the backend strictly validates identity, tenant ownership, and payload integrity before allowing database operations.
+
+### Core Responsibilities
+
+| Component | Responsibility |
+| :--- | :--- |
+| **AuthContext.js** | Maintains global authentication state and session lifecycle. |
+| **api.js** | Injects JWT tokens into requests and handles centralized HTTP errors. |
+| **vault.py** | Verifies identity, enforces tenant isolation, validates payload boundaries, and protects database access. |
+
+---
+
+## Part A — Backend Data Isolation & Input Validation
+**Target File:** `backend/routes/vault.py`
+
+### 📋 Functional Overview
+
+#### Purpose
+This module handles CRUD operations for sensitive encrypted vault records stored in the application database.
+
+#### Responsibilities
+* Validates request payloads
+* Enforces strict type and length boundaries
+* Verifies authenticated ownership of records
+* Prevents unauthorized cross-tenant access
+* Maintains transactional database consistency
+
+#### Internal Workflow
+The route layer uses `flask_jwt_extended` to extract a verified JWT identity from authenticated requests. Incoming payloads are validated before any mutations are passed into SQLAlchemy ORM operations.
+
+### 🛡️ Secure Architecture Core
+
+* **IDOR Prevention:** This module prevents Insecure Direct Object Reference (IDOR) attacks by enforcing compound ownership queries: `(id=item_id, user_id=user_id)`. Rather than trusting user-supplied identifiers alone, every database lookup is scoped to the authenticated user. This structurally prevents User A from accessing records belonging to User B.
+* **Payload Boundary Enforcement:** Strict payload limits reduce the risk of database exhaustion attacks, oversized request abuse, resource amplification attempts, and malformed input persistence.
+
+### 💻 Defensive Validation & Ownership Enforcement
+
+```python
 # Defensive Input Validation Hooks
 def validate_payload(payload):
     if not isinstance(payload, str):
-        return None, 'Encrypted payload must be a string'
+        return None, "Encrypted payload must be a string"
+
     if not payload:
-        return None, 'Encrypted payload cannot be empty'
-    if len(payload) > 65535: # Boundary Enforcer: Prevent database storage exhaustion
-        return None, 'Encrypted data payload is too large'
+        return None, "Encrypted payload cannot be empty"
+
+    if len(payload) > 65535:
+        # Prevent database storage exhaustion
+        return None, "Encrypted data payload is too large"
+
     return payload, None
 
-@vault_bp.route('/update/<int:item_id>', methods=['PUT'])
+
+@vault_bp.route("/update/<int:item_id>", methods=["PUT"])
 @jwt_required()
 def update_password(item_id):
-    user_id = int(get_jwt_identity()) # Securely extract identity from validated JWT
+
+    # Securely extract identity from validated JWT
+    user_id = int(get_jwt_identity())
     data = request.get_json()
 
     if not data:
-        return jsonify({'error': 'Invalid or missing JSON body'}), 400
+        return jsonify({"error": "Invalid or missing JSON body"}), 400
 
-    # SECURE ARCHITECTURE CORE: Compound Query for IDOR Prevention
-    # Forces lookup on BOTH the item ID and the authenticated user's ID.
-    # If User A tries to modify User B's item, this returns None (404), hiding the asset entirely.
+    # Compound ownership query prevents IDOR attacks
     item = Vault.query.filter_by(
         id=item_id,
         user_id=user_id
     ).first()
 
     if not item:
-        return jsonify({'error': 'Vault item not found'}), 404
+        return jsonify({"error": "Vault item not found"}), 404
 
-    # Dynamic Field Updates backed by strict type boundary testing
-    if 'data' in data:
-        value, err = validate_payload(data.get('data'))
+    # Strict payload boundary validation
+    if "data" in data:
+        value, err = validate_payload(data.get("data"))
+
         if err:
-            return jsonify({'error': err}), 400
+            return jsonify({"error": err}), 400
+
         item.encrypted_data = value
 
     try:
         db.session.commit()
-        current_app.logger.info(f'User {user_id} updated vault item {item_id}')
-        return jsonify({'message': 'Updated successfully'}), 200
-    except SQLAlchemyError as e:
-        db.session.rollback() # Maintain transaction consistency on failure
-        return jsonify({'error': 'Failed to update vault item'}), 500
+        current_app.logger.info(f"User {user_id} updated vault item {item_id}")
+        return jsonify({"message": "Updated successfully"}), 200
 
-What it does: This module handles all CRUD operations (Create, Read, Update, Delete) for sensitive user credentials stored in the application database. It enforces input type schemas, string parsing, and data length bounds.
-How it works under the hood: It utilizes flask_jwt_extended to extract the caller's verified user identification key from encrypted Bearer cookies/headers. It intercepts payloads and passes them to explicit atomic validation hooks before passing mutations to the SQLAlchemy Object Relational Mapper.
-Why it matters for Secure Architecture:
-IDOR Prevention: Insecure Direct Object Reference (IDOR) is neutralized here. It doesn't rely blindly on user provided item identifiers; it filters database rows using compound targets (id=item_id, user_id=user_id), making it structurally impossible for User A to interact with a record belonging to User B.
-Data Constraining: Enforcing tight string limitations prevents database overflow exploits like buffer anomalies or denial of service storage attempts.
+    except SQLAlchemyError:
+        # Preserve transactional consistency on failure
+        db.session.rollback()
+        return jsonify({"error": "Failed to update vault item"}), 500
 
-Part B: Automated Token Injection HTTP Interceptor
-File: frontend/src/services/api.js
+Part B — Automated Token Injection HTTP Interceptor
+Target File: frontend/src/services/api.js
+Functional Overview
+Purpose
+This module serves as the centralized HTTP communication layer between the frontend application and backend API.
 
+Responsibilities
+Injects authorization tokens automatically
+
+Normalizes API route construction
+
+Handles global authentication failures
+
+Serializes/deserializes request payloads
+
+Centralizes network error handling
+
+Internal Workflow
+The wrapper extends the native browser fetch() API by dynamically attaching JWT authorization headers and intercepting authentication failures globally.
+Secure Architecture Core
+Automatic Session Revocation: If the backend responds with a 401 Unauthorized status, the interceptor immediately clears local authentication state. This protects the application from expired token loops, revoked session reuse, tampered credential persistence, and invalid authentication state desynchronization.
+
+Centralized Request Normalization: Base URL cleanup and route normalization reduce repetitive networking logic across frontend components.
+
+HTTP Interceptor Implementation
 const API_BASE_URL = process.env.REACT_APP_API_BASE_URL || "";
 
 export async function apiFetch(path, options = {}) {
-	const token = localStorage.getItem("token");
 
-	// Automated Authorization Header Interception
-	const headers = {
-		"Content-Type": "application/json",
-		...(options.headers || {}),
-		...(token ? { Authorization: `Bearer ${token}` } : {}), // Dynamically signs request
-	};
+    const token = localStorage.getItem("token");
 
-	const base = API_BASE_URL.replace(/\/$/, "");
-	const route = path.startsWith("/") ? path : `/${path}`;
-	const url = `${base}${route}`;
+    // Automated Authorization Header Injection
+    const headers = {
+        "Content-Type": "application/json",
+        ...(options.headers || {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    };
 
-	const response = await fetch(url, { headers, ...options });
+    // Normalize route construction
+    const base = API_BASE_URL.replace(/\/$/, "");
+    const route = path.startsWith("/") ? path : `/${path}`;
+    const url = `${base}${route}`;
 
-	if (!response.ok) {
-		const text = await response.text().catch(() => null);
-		let body = null;
-		try { body = text ? JSON.parse(text) : null; } catch {}
+    const response = await fetch(url, {
+        headers,
+        ...options
+    });
 
-		/*
-		* GLOBAL AUTHENTICATION INTERCEPTOR GATE
-		* WHAT: Intercepts 401 Unauthorized responses from the server.
-		* WHY: If a token expires, is revoked, or is tampered with, this cleanly wipes 
-		*      stale/invalid credentials out of client storage immediately to secure the session.
-		*/
-		if (response.status === 401) {
-			localStorage.removeItem("token");
-			localStorage.removeItem("user");
-		}
+    if (!response.ok) {
+        const text = await response.text().catch(() => null);
+        let body = null;
 
-		const error = new Error(`API request failed: ${response.status}`);
-		error.status = response.status;
-		error.body = body;
-		throw error; // Bubbles localized error structures up to caller components
-	}
+        try {
+            body = text ? JSON.parse(text) : null;
+        } catch {}
 
-	return response.json().catch(() => ({}));
+        /*
+         * GLOBAL AUTHENTICATION INTERCEPTOR
+         *
+         * Automatically clears invalid session state
+         * when the backend rejects authentication.
+         */
+        if (response.status === 401) {
+            localStorage.removeItem("token");
+            localStorage.removeItem("user");
+        }
+
+        const error = new Error(`API request failed: ${response.status}`);
+        error.status = response.status;
+        error.body = body;
+
+        // Bubble structured errors to caller components
+        throw error;
+    }
+
+    return response.json().catch(() => ({}));
 }
-What it does: This module acts as the single choke point for all network communication between the frontend client UI and the distant backend server.
-How it works under the hood: It wraps the standard browser fetch API. It reads the local file store asynchronously, sanitizes URL slashes, adds authorization headers, and serializes responses. It includes a global error interceptor that sweeps local memory if an unauthorized status occurs.
-Why it matters for a Secure Architecture:
-Elimination of Stale Sessions: If a server rejects a request as 401 Unauthorized (due to token expiration, tampering, or revocation), this component automatically purges localStorage. This prevents the client from getting stuck in an invalid login loop.
-Centralized Slashes & Paths: It handles base URL path cleaning automatically, reducing code duplication across components.
 
-Part C: Global Session Synchronization Engine
-File: frontend/src/context/AuthContext.js
+Part C — Global Session Synchronization Engine
+Target File: frontend/src/context/AuthContext.js
+
+Functional Overview
+Purpose
+This module exposes global authentication state and session management utilities throughout the frontend application using React Context.
+
+Responsibilities
+Stores authentication state
+
+Coordinates login/logout flows
+
+Hydrates session state from local storage
+
+Synchronizes user session lifecycle
+
+Provides global authentication hooks
+
+Internal Workflow
+Authentication state is lazily initialized from local storage during client bootstrapping to minimize unnecessary disk access and re-renders.
+
+Secure Architecture Core
+Sensitive Data Separation: A critical security boundary is enforced: decrypted vault credentials and encryption keys must never be persisted to local storage. Only lightweight session metadata (such as user identity and authentication status) is stored client-side.
+
+Session Lifecycle Management: Logout operations aggressively clear React application state, persistent local storage, and browser session storage to minimize residual session exposure.
+
+Authentication Context Implementation
 
 import { createContext, useContext, useState } from "react";
 import { apiFetch } from "../services/api";
@@ -117,50 +204,64 @@ import { apiFetch } from "../services/api";
 const AuthContext = createContext();
 
 export function AuthProvider({ children }) {
-  // Lazy State Hook Initializations: Only hits local disk storage once on client boot
-  const [user, setUser] = useState(() => getLocalJSON("user", null));
-  const [token, setToken] = useState(() => localStorage.getItem("token") || null);
-  const [isAuthenticated, setIsAuthenticated] = useState(() => !!localStorage.getItem("token"));
 
-  const login = (email, password) => {
-    if (email === "test@example.com" && password === "password") {
-      setIsAuthenticated(true);
-      setUser({ email });
+    // Lazy initialization prevents repeated localStorage reads
+    const [user, setUser] = useState(() =>
+        getLocalJSON("user", null)
+    );
 
-      // CRYPTOGRAPHIC STORAGE BOUNDARY RULE:
-      // Only transient application/routing metadata is allowed in local storage.
-      // Plaintext vault credentials or decryption keys must NEVER be written to the disk.
-      localStorage.setItem("isAuthenticated", JSON.stringify(true));
-      localStorage.setItem("user", JSON.stringify({ email }));
+    const [token, setToken] = useState(() =>
+        localStorage.getItem("token") || null
+    );
 
-      return true;
-    }
-    return false;
-  };
+    const [isAuthenticated, setIsAuthenticated] = useState(() =>
+        !!localStorage.getItem("token")
+    );
 
-  const logout = () => {
-    // 1. Flush hot React application memory state
-    setUser(null);
-    setToken(null);
-    setIsAuthenticated(false);
+    const login = (email, password) => {
+        if (email === "test@example.com" && password === "password") {
+            setIsAuthenticated(true);
+            setUser({ email });
 
-    // 2. Clear deliberate persistent data keys
-    localStorage.removeItem("user");
-    localStorage.removeItem("isAuthenticated");
-    localStorage.removeItem("token");
+            /*
+             * SECURITY STORAGE BOUNDARY
+             *
+             * Only lightweight routing/session metadata may persist in local storage.
+             * Plaintext vault credentials or decryption keys must never be written to disk.
+             */
+            localStorage.setItem("isAuthenticated", JSON.stringify(true));
+            localStorage.setItem("user", JSON.stringify({ email }));
 
-    // 3. SYSTEMATIC CONTEXT CLEANUP: Tear down active browser tab memory traces
-    sessionStorage.clear();
-  };
+            return true;
+        }
 
-  return (
-    <AuthContext.Provider value={{ user, token, isAuthenticated, login, logout, register }}>
-      {children}
-    </AuthContext.Provider>
-  );
+        return false;
+    };
+
+    const logout = () => {
+        // Flush active React memory state
+        setUser(null);
+        setToken(null);
+        setIsAuthenticated(false);
+
+        // Remove persistent local storage entries
+        localStorage.removeItem("user");
+        localStorage.removeItem("isAuthenticated");
+        localStorage.removeItem("token");
+
+        // Clear browser session memory
+        sessionStorage.clear();
+    };
+
+    return (
+        <AuthContext.Provider value={{ isAuthenticated, login, logout, token, user }}>
+            {children}
+        </AuthContext.Provider>
+    );
 }
-What it does: This file exposes global authentication states, status flags, and session controls to the entire frontend application via React Context hooks.
-How it works under the hood: It uses lazy initialization blocks inside useState hooks to extract user context fields directly from local disk configurations. It exports wrapper triggers (such as login, logout, and register) down the component tree.
-Why it matters for a Secure Architecture:
-Cryptographic Boundaries: This code demonstrates a fundamental rule of password managers: never persist decrypted vault credentials to localStorage. It only stores transient routing metadata (such as an email address or authentication state).
-Session Lifecycle Management: It coordinates systematic context scrubbing using an explicit sessionStorage.clear() process during teardown sequences, minimizing session exposure.
+
+export function useAuth() {
+    return useContext(AuthContext);
+}
+
+Security Design SummaryThe architecture follows a layered defense model to guarantee multi-tenant security limits:LayerSecurity ResponsibilityBackend Route LayerIdentity verification and tenant isolationValidation LayerInput type and boundary enforcementORM Query LayerOwnership-scoped database filteringAPI Interceptor LayerAutomated JWT injection and session revocationFrontend Context LayerSession synchronization and cleanup
